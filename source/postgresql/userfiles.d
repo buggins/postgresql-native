@@ -100,7 +100,7 @@ unittest
     import std.file : remove, tempDir, write;
     import std.path : buildPath;
     import std.process : thisProcessID;
-    import std.conv : to;
+    import std.conv : octal, to;
 
     const path = buildPath(tempDir, "pgn-pgpass-" ~ thisProcessID.to!string);
     write(path, "# comment\nother:5432:*:app:wrong\n*:5432:sales:app:s\\:cret\n*:*:*:*:fallback\n");
@@ -124,13 +124,12 @@ version (unittest) private void makePrivate(string path)
 {
     version (Posix)
     {
+        import std.conv : octal;
         import std.file : setAttributes;
 
         setAttributes(path, octal!"600");
     }
 }
-
-version (unittest) private import std.conv : octal;
 
 /// Whether `file` is a regular file that only its owner may access (always true outside POSIX).
 private bool isPrivateFile(string file)
@@ -240,7 +239,7 @@ package void checkPrivateKeyFile(string file)
 
 version (Posix) unittest
 {
-    import std.conv : to;
+    import std.conv : octal, to;
     import std.exception : assertThrown;
     import std.file : remove, setAttributes, tempDir, write;
     import std.path : buildPath;
