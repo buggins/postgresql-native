@@ -1883,11 +1883,13 @@ final class Connection : Poolable, IdleCheck
     is still usable. Reads what the server sent while it sat in the pool
     (notifications, notices, parameter changes) without waiting for more.
 
-    Returns: false if it must not be used: a FATAL error (e.g.
-    `pg_terminate_backend`, `idle_session_timeout`), the end of the stream or a
-    broken stream closes the connection (#58). A closed or busy connection, or
-    a fiber-mode one asked from another thread than its own, gives false too
-    and is left as it is.
+    Returns: false if it must not be used; the pool then closes and drops it.
+    A FATAL error (e.g. `pg_terminate_backend`, `idle_session_timeout`), the
+    end of the stream or a broken stream closes the connection here (#58). A
+    closed or busy connection gives false too, as does a fiber-mode one asked
+    from another thread than its own, whose socket isn't touched
+    (`ConnectionPool` keeps fiber-mode connections per thread, so it never
+    asks so).
     +/
     bool idleConnectionAlive()
     {
