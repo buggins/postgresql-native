@@ -4,6 +4,17 @@ All notable changes to postgresql-native are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project uses [semantic versioning](https://semver.org/).
 
+## Unreleased
+
+### Changed
+
+- The pool's check of idle connections (#58) moved into `Connection.idleConnectionAlive()`, dbwire's new
+  `IdleCheck` (buggins/dbwire#102), which dbwire's pool core calls for every idle connection before handing it
+  out. The result is the same: what the server sent while the connection was idle is read, and one it ended (a
+  `FATAL` error, e.g. `pg_terminate_backend`, `idle_session_timeout`) is closed and replaced instead of failing the
+  first query. The check now comes before the `pool_ping_after_idle` ping (#72).
+- Requires dbwire `~>0.9.12`.
+
 ## 0.8.0 (2026-11-27)
 
 A client-side command timeout that cancels the statement and keeps the

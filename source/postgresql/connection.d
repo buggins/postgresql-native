@@ -15,7 +15,7 @@ import std.typecons : Nullable;
 import std.variant : Variant;
 
 import dbwire.client.hosts : connectFirst, HostPort, orderHosts;
-import dbwire.client.pool : Poolable;
+import dbwire.client.pool : IdleCheck, Poolable;
 import dbwire.io.backend : backendFor, IoBackend;
 import dbwire.io.buffer : fromBigEndian, toBigEndian;
 import dbwire.io.transport : Transport;
@@ -64,7 +64,7 @@ One call at a time: a `QueryResult` holds the connection until it is read to
 the end or closed. Network errors, malformed data and `FATAL` errors close the
 connection.
 +/
-final class Connection : Poolable
+final class Connection : Poolable, IdleCheck
 {
     // These templates come before the `@safe:` label below, so they infer their attributes: they copy and
     // assign struct values, which are `@system` for `Variant` fields.
@@ -1878,6 +1878,36 @@ final class Connection : Poolable
         }
     }
 
+    /++
+    For the connection pool (dbwire's `IdleCheck`): whether this idle connection
+    is still usable. Reads what the server sent while it sat in the pool
+    (notifications, notices, parameter changes) without waiting for more.
+
+    Returns: false if it must not be used: a FATAL error (e.g.
+    `pg_terminate_backend`, `idle_session_timeout`), the end of the stream or a
+    broken stream closes the connection (#58). A closed or busy connection, or
+    a fiber-mode one asked from another thread than its own, gives false too
+    and is left as it is.
+    +/
+    bool idleConnectionAlive()
+    {
+        import dbwire.exception : DbException;
+
+        if (!isOpen || isBusy || !onOwnerThread)
+            return false; // nothing to check, or not ours to touch (another thread's socket)
+        try
+        {
+            if (serverDataAvailable())
+                readIdleMessages();
+        }
+        catch (DbException e)
+        {
+            close(); // readIdleMessages has closed it already (guarded); a failed probe of the socket hasn't
+            return false; // e.g. FATAL 57P01, the stream ended or broke
+        }
+        return isOpen;
+    }
+
     // Reads what the server sent to an idle connection: notifications, notices, parameter changes, a FATAL error.
     package void readIdleMessages()
     {
@@ -3209,6 +3239,21 @@ version (unittest)
         }
         return s;
     }
+}
+
+// The pool's idle check (dbwire's IdleCheck): nothing from the server, alive; asynchronous messages are read and it
+// stays alive; a FATAL error (pg_terminate_backend) gives false and closes the connection (#58, #72)
+unittest
+{
+    auto t = new MockTransport;
+    auto conn = mockConnection(t);
+    assert(conn.idleConnectionAlive());
+    t.feed(message('S', cstring("application_name") ~ cstring("x")));
+    assert(conn.idleConnectionAlive() && conn.isOpen);
+    enum fatal = "SFATAL\0VFATAL\0C57P01\0Mterminating connection due to administrator command\0\0";
+    t.feed(message('E', cast(immutable(ubyte)[]) fatal));
+    assert(!conn.idleConnectionAlive() && !conn.isOpen);
+    assert(!conn.idleConnectionAlive()); // closed: still false
 }
 
 // The command timeout's scripted server (#62): the session's transport `mock`, whose waits run the actions of
