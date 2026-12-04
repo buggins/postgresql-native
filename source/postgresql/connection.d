@@ -1890,6 +1890,9 @@ final class Connection : Poolable, IdleCheck
     from another thread than its own, whose socket isn't touched
     (`ConnectionPool` keeps fiber-mode connections per thread, so it never
     asks so).
+
+    Throws: other exceptions than `DbException` (an interrupted vibe.d task);
+    the connection is then closed, since the check may have been cut short.
     +/
     bool idleConnectionAlive()
     {
@@ -1897,6 +1900,8 @@ final class Connection : Poolable, IdleCheck
 
         if (!isOpen || isBusy || !onOwnerThread)
             return false; // nothing to check, or not ours to touch (another thread's socket)
+        scope (failure)
+            close(); // e.g. an interrupted vibe.d task: the probe may have been cut short
         try
         {
             if (serverDataAvailable())
@@ -3156,6 +3161,7 @@ version (unittest)
     private final class QuietTransport : Transport
     {
         private MockTransport inner;
+        Exception checkFails; // thrown by dataAvailable, e.g. as vibe.d's InterruptException
 
         this(MockTransport inner)
         {
@@ -3174,6 +3180,8 @@ version (unittest)
 
         override bool dataAvailable()
         {
+            if (checkFails !is null)
+                throw checkFails;
             return false;
         }
 
@@ -3256,6 +3264,13 @@ unittest
     t.feed(message('E', cast(immutable(ubyte)[]) fatal));
     assert(!conn.idleConnectionAlive() && !conn.isOpen);
     assert(!conn.idleConnectionAlive()); // closed: still false
+
+    // another exception (an interrupt) closes the connection and passes
+    import std.exception : collectException;
+
+    auto q = mockConnection(new MockTransport, 100, true);
+    (cast(QuietTransport) q.transport).checkFails = new Exception("interrupted");
+    assert(collectException(q.idleConnectionAlive()) !is null && !q.isOpen);
 }
 
 // The command timeout's scripted server (#62): the session's transport `mock`, whose waits run the actions of

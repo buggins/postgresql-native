@@ -13,7 +13,8 @@ project uses [semantic versioning](https://semver.org/).
   out. The result is the same: what the server sent while the connection was idle is read, and one it ended (a
   `FATAL` error, e.g. `pg_terminate_backend`, `idle_session_timeout`) is closed and replaced instead of failing the
   first query. The check now comes before the `pool_ping_after_idle` ping (#72).
-- Requires dbwire `~>0.9.12`.
+- Requires dbwire `~>0.9.13`, whose vibe.d transport reports the end of the stream (buggins/dbwire#120): in fiber
+  mode the check now also sees a connection dropped without a `FATAL` message (a restart, a network drop).
 
 ## 0.8.0 (2026-11-27)
 
