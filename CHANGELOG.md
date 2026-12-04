@@ -6,15 +6,26 @@ project uses [semantic versioning](https://semver.org/).
 
 ## Unreleased
 
+## 0.8.1 (2026-12-04)
+
+The pool's idle check moves into `Connection.idleConnectionAlive()` (dbwire's
+`IdleCheck`, #72), and in fiber mode it also sees connections dropped without
+a `FATAL` message; dbwire 0.9.13.
+
+### Fixed
+
+- In fiber mode, the pool no longer hands out a connection that was dropped without a `FATAL` message while it
+  was idle (a server restart, a network drop): dbwire 0.9.13's vibe.d transport reports the end of the stream to
+  the idle check (buggins/dbwire#120). Thread mode saw it already (#72, PR #73).
+
 ### Changed
 
 - The pool's check of idle connections (#58) moved into `Connection.idleConnectionAlive()`, dbwire's new
   `IdleCheck` (buggins/dbwire#102), which dbwire's pool core calls for every idle connection before handing it
   out. The result is the same: what the server sent while the connection was idle is read, and one it ended (a
   `FATAL` error, e.g. `pg_terminate_backend`, `idle_session_timeout`) is closed and replaced instead of failing the
-  first query. The check now comes before the `pool_ping_after_idle` ping (#72).
-- Requires dbwire `~>0.9.13`, whose vibe.d transport reports the end of the stream (buggins/dbwire#120): in fiber
-  mode the check now also sees a connection dropped without a `FATAL` message (a restart, a network drop).
+  first query. The check now comes before the `pool_ping_after_idle` ping (#72, PR #73).
+- Requires dbwire `~>0.9.13`.
 
 ## 0.8.0 (2026-11-27)
 
