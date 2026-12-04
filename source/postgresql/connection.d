@@ -15,7 +15,7 @@ import std.typecons : Nullable;
 import std.variant : Variant;
 
 import dbwire.client.hosts : connectFirst, HostPort, orderHosts;
-import dbwire.client.pool : Poolable;
+import dbwire.client.pool : IdleCheck, Poolable;
 import dbwire.io.backend : backendFor, IoBackend;
 import dbwire.io.buffer : fromBigEndian, toBigEndian;
 import dbwire.io.transport : Transport;
@@ -64,7 +64,7 @@ One call at a time: a `QueryResult` holds the connection until it is read to
 the end or closed. Network errors, malformed data and `FATAL` errors close the
 connection.
 +/
-final class Connection : Poolable
+final class Connection : Poolable, IdleCheck
 {
     // These templates come before the `@safe:` label below, so they infer their attributes: they copy and
     // assign struct values, which are `@system` for `Variant` fields.
@@ -1878,6 +1878,43 @@ final class Connection : Poolable
         }
     }
 
+    /++
+    For the connection pool (dbwire's `IdleCheck`): whether this idle connection
+    is still usable. Reads what the server sent while it sat in the pool
+    (notifications, notices, parameter changes) without waiting for more.
+
+    Returns: false if it must not be used; the pool then closes and drops it.
+    A FATAL error (e.g. `pg_terminate_backend`, `idle_session_timeout`), the
+    end of the stream or a broken stream closes the connection here (#58). A
+    closed or busy connection gives false too, as does a fiber-mode one asked
+    from another thread than its own, whose socket isn't touched
+    (`ConnectionPool` keeps fiber-mode connections per thread, so it never
+    asks so).
+
+    Throws: other exceptions than `DbException` (an interrupted vibe.d task);
+    the connection is then closed, since the check may have been cut short.
+    +/
+    bool idleConnectionAlive()
+    {
+        import dbwire.exception : DbException;
+
+        if (!isOpen || isBusy || !onOwnerThread)
+            return false; // nothing to check, or not ours to touch (another thread's socket)
+        scope (failure)
+            close(); // e.g. an interrupted vibe.d task: the probe may have been cut short
+        try
+        {
+            if (serverDataAvailable())
+                readIdleMessages();
+        }
+        catch (DbException e)
+        {
+            close(); // readIdleMessages has closed it already (guarded); a failed probe of the socket hasn't
+            return false; // e.g. FATAL 57P01, the stream ended or broke
+        }
+        return isOpen;
+    }
+
     // Reads what the server sent to an idle connection: notifications, notices, parameter changes, a FATAL error.
     package void readIdleMessages()
     {
@@ -3124,6 +3161,7 @@ version (unittest)
     private final class QuietTransport : Transport
     {
         private MockTransport inner;
+        Exception checkFails; // thrown by dataAvailable, e.g. as vibe.d's InterruptException
 
         this(MockTransport inner)
         {
@@ -3142,6 +3180,8 @@ version (unittest)
 
         override bool dataAvailable()
         {
+            if (checkFails !is null)
+                throw checkFails;
             return false;
         }
 
@@ -3209,6 +3249,28 @@ version (unittest)
         }
         return s;
     }
+}
+
+// The pool's idle check (dbwire's IdleCheck): nothing from the server, alive; asynchronous messages are read and it
+// stays alive; a FATAL error (pg_terminate_backend) gives false and closes the connection (#58, #72)
+unittest
+{
+    auto t = new MockTransport;
+    auto conn = mockConnection(t);
+    assert(conn.idleConnectionAlive());
+    t.feed(message('S', cstring("application_name") ~ cstring("x")));
+    assert(conn.idleConnectionAlive() && conn.isOpen);
+    enum fatal = "SFATAL\0VFATAL\0C57P01\0Mterminating connection due to administrator command\0\0";
+    t.feed(message('E', cast(immutable(ubyte)[]) fatal));
+    assert(!conn.idleConnectionAlive() && !conn.isOpen);
+    assert(!conn.idleConnectionAlive()); // closed: still false
+
+    // another exception (an interrupt) closes the connection and passes
+    import std.exception : collectException;
+
+    auto q = mockConnection(new MockTransport, 100, true);
+    (cast(QuietTransport) q.transport).checkFails = new Exception("interrupted");
+    assert(collectException(q.idleConnectionAlive()) !is null && !q.isOpen);
 }
 
 // The command timeout's scripted server (#62): the session's transport `mock`, whose waits run the actions of
